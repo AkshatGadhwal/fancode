@@ -102,12 +102,12 @@ _SELECT_PROVIDERS = """
 """
 
 
-class Store:
+class DatabaseStore:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
     @classmethod
-    async def connect(cls, database_url: str) -> "Store":
+    async def connect(cls, database_url: str) -> "DatabaseStore":
         pool = await asyncpg.create_pool(
             database_url, min_size=1, timeout=_TIMEOUT_SECONDS, command_timeout=_TIMEOUT_SECONDS
         )

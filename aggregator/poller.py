@@ -10,7 +10,7 @@ import httpx
 
 from aggregator import config
 from aggregator.payloads import normalize_update_from_commentary, normalize_update_from_score
-from aggregator.dbstore import Store
+from aggregator.dbstore import DatabaseStore
 
 log = logging.getLogger(__name__)
 
@@ -21,7 +21,7 @@ _PAYLOAD_NORMALIZERS = {
 
 
 async def poll_once(
-    client: httpx.AsyncClient, store: Store, provider_match_id: str, resource: str
+    client: httpx.AsyncClient, store: DatabaseStore, provider_match_id: str, resource: str
 ) -> bool:
     """One poll. Any failure is logged and leaves stored data untouched."""
     try:
@@ -35,7 +35,7 @@ async def poll_once(
         return False
 
 
-async def run_poller(client: httpx.AsyncClient, store: Store) -> None:
+async def run_poller(client: httpx.AsyncClient, store: DatabaseStore) -> None:
     """Poll every match until cancelled. A round starts only after the previous one ended."""
     match_ids = [                   # get provider B's match ids
         match["providers"][config.PROVIDER_B]

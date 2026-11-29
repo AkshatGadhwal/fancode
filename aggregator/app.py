@@ -17,7 +17,7 @@ from aggregator import config
 from aggregator.domain import UnknownMatch
 from aggregator.payloads import PushEvent
 from aggregator.poller import run_poller
-from aggregator.dbstore import DB_Store
+from aggregator.dbstore import DatabaseStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -26,22 +26,22 @@ log = logging.getLogger(__name__)
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
-    db_store = await DB_Store.connect(config.DATABASE_URL)
-    app.state.db_store = db_store
+    database_store = await DatabaseStore.connect(config.DATABASE_URL)
+    app.state.database_store = database_store
     try:
         # setup provider 1
-        await db_store.prepare_db(config.MATCHES, config.PRIMARY_PROVIDER)
+        await database_store.prepare_db(config.MATCHES, config.PRIMARY_PROVIDER)
         # setup provider 2 and start polling
         async with httpx.AsyncClient(base_url=config.PROVIDER_B_URL, timeout=2) as client:
             polling = None
             if config.PROVIDER_B_URL:
-                polling = asyncio.create_task(run_poller(client, db_store))
+                polling = asyncio.create_task(run_poller(client, database_store))
             yield
             if polling:
                 polling.cancel()
                 await asyncio.gather(polling, return_exceptions=True)
     finally:
-        await db_store.close()
+        await database_store.close()
 
 
 app = FastAPI(title="Live match aggregator", lifespan=lifespan)
@@ -80,7 +80,7 @@ for error_type in (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
 @app.post("/webhooks/provider-a")
 async def receive_push(event: PushEvent, request: Request) -> dict[str, Any]:
     # Returning 2xx means the event is committed, or was already.
-    result = await request.app.state.db_store.apply_provider_update(event.to_update())
+    result = await request.app.state.database_store.apply_provider_update(event.to_update())
     return {
         "result": "duplicate" if result.duplicate else "processed",
         "snapshotApplied": result.snapshot_applied,
@@ -92,18 +92,18 @@ async def receive_push(event: PushEvent, request: Request) -> dict[str, Any]:
 
 @app.get("/matches")
 async def list_matches(request: Request) -> dict[str, Any]:
-    rows = await request.app.state.db_store.get_matches()
+    rows = await request.app.state.database_store.get_matches()
     return {"matches": [_match_view(row) for row in rows]}
 
 
 @app.get("/matches/{match_id}")
 async def get_match(match_id: str, request: Request) -> dict[str, Any]:
-    return _match_view(await request.app.state.db_store.get_match(match_id))
+    return _match_view(await request.app.state.database_store.get_match(match_id))
 
 
 @app.get("/matches/{match_id}/score")
 async def get_score(match_id: str, request: Request) -> dict[str, Any]:
-    row = await request.app.state.db_store.get_match(match_id)
+    row = await request.app.state.database_store.get_match(match_id)
     return {
         "matchId": row["match_id"],
         "provider": row["primary_provider"],
@@ -121,9 +121,9 @@ async def get_score(match_id: str, request: Request) -> dict[str, Any]:
 
 @app.get("/matches/{match_id}/commentary")
 async def get_commentary(match_id: str, request: Request) -> dict[str, Any]:
-    db_store = request.app.state.db_store
-    row = await db_store.get_match(match_id)
-    balls = await db_store.get_commentary(match_id, row["primary_provider"])
+    database_store = request.app.state.database_store
+    row = await database_store.get_match(match_id)
+    balls = await database_store.get_commentary(match_id, row["primary_provider"])
     return {
         "matchId": match_id,
         "provider": row["primary_provider"],
@@ -136,11 +136,11 @@ async def get_commentary(match_id: str, request: Request) -> dict[str, Any]:
 @app.get("/debug/matches/{match_id}")
 async def debug_match(match_id: str, request: Request) -> dict[str, Any]:
     """What each provider has sent, side by side, including the one clients do not see."""
-    db_store = request.app.state.db_store
-    row = await db_store.get_match(match_id)
+    database_store = request.app.state.database_store
+    row = await database_store.get_match(match_id)
     providers = {}
-    for provider in await db_store.get_providers(match_id):
-        balls = await db_store.get_commentary(match_id, provider["provider"])
+    for provider in await database_store.get_providers(match_id):
+        balls = await database_store.get_commentary(match_id, provider["provider"])
         providers[provider["provider"]] = {
             "providerMatchId": provider["provider_match_id"],
             "snapshot": _snapshot_view(provider),
@@ -155,7 +155,7 @@ async def debug_match(match_id: str, request: Request) -> dict[str, Any]:
 
 @app.get("/healthz")
 async def healthz(request: Request) -> dict[str, str]:
-    await request.app.state.db_store.ping()
+    await request.app.state.database_store.ping()
     return {"status": "ok"}
 
 
