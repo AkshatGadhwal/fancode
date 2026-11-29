@@ -1,0 +1,11 @@
+{
+  "matches": [
+    {
+      "matchId": "match-1001",
+      "providers": {
+        "provider-a": "a-match-1001",
+        "provider-b": "b-match-1001"
+      }
+    }
+  ]
+}
