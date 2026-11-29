@@ -1,0 +1,86 @@
+name: fancode
+
+x-app: &app
+  build: .
+  image: fancode-app
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fancode
+      POSTGRES_PASSWORD: fancode
+      POSTGRES_DB: fancode
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # -h forces TCP: the image's temporary first-boot server only listens on a socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fancode -d fancode"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  provider-b:
+    <<: *app
+    command: uvicorn --factory mocks.provider_b:app_from_env --host 0.0.0.0 --port 8001 --no-access-log
+    init: true
+    environment:
+      MOCK_B_AUTO_ADVANCE_SECONDS: ${MOCK_B_AUTO_ADVANCE_SECONDS}
+    ports:
+      - "127.0.0.1:${PROVIDER_B_PORT}:8001"
+    healthcheck: &http-check
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/control', timeout=2)"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  aggregator:
+    <<: *app
+    command: uvicorn aggregator.app:app --host 0.0.0.0 --port 8000
+    init: true
+    env_file: .env
+    environment:
+      # Listed here so that the shell can override .env
+      PRIMARY_PROVIDER: ${PRIMARY_PROVIDER}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS}
+    ports:
+      - "127.0.0.1:${AGGREGATOR_PORT}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      <<: *http-check
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+
+  # One-shot commands: docker compose run --rm <name>
+  provider-a:
+    <<: *app
+    profiles: ["tools"]
+    entrypoint: ["python", "-m", "mocks.provider_a", "--url", "http://aggregator:8000/webhooks/provider-a"]
+    depends_on:
+      aggregator:
+        condition: service_healthy
+
+  tests:
+    <<: *app
+    profiles: ["tools"]
+    entrypoint: ["pytest", "-p", "no:cacheprovider"]
+    command: ["-v"]
+    environment:
+      TEST_DATABASE_URL: postgresql://fancode:fancode@db:5432/fancode_test
+    depends_on:
+      db:
+        condition: service_healthy
+
+  verify:
+    <<: *app
+    profiles: ["tools"]
+    entrypoint: ["python", "-m", "scripts.verify"]
+    depends_on:
+      aggregator:
+        condition: service_healthy
+      provider-b:
+        condition: service_healthy
+
+volumes:
+  db-data:
