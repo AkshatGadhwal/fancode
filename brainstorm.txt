@@ -1,0 +1,566 @@
+
+
+
+
+
+
+
+
+
+- live match scores, match status, and ball-by-ball commentary
+
+
+- retry deliveries
+- delay deliveries
+- correct the already sent data
+
+
+- one cricket match
+- ingest from Two providers with different kind one is poll based and one is push based
+- create read apis
+
+
+- small solution
+- mantain right state
+- state the limits
+
+
+- each ball has a stable id
+
+
+
+what to build :
+- mock push provider - sends webhook events to aggregator
+- mock poll provider - with http endpoints
+
+- an aggregation service that ingest, store and normalize data from providers
+- persistant storage
+
+
+- Conflict handling between the two providers
+- Error handling for both the providers
+- Failover handling - only design.md
+
+
+
+
+Test Cases:
+- Ordered Ingestion
+- Duplicate Push Delivery
+- an older snapshot arriving after a newer one, with the late ball still returned in sequence order
+- a commentary correction
+- repeated identical polls
+- a stale poll ? what does it mean? what is meaning of stale -> old data. the poll return old data. this is basically same as some old data comming with lower seq,version pair -> ignore it
+- a provider error 
+- a restart against the same database (basically persistant storage checking)
+
+
+
+
+What will be the high level flow
+
+
+
+
+goal is to show latest match status to users.
+    - Status (started, ongoing, scheduled, win, lost, ended)
+    - Inning
+    - Score card -> runs/wickets, overs
+    - commentary in order
+
+    rest apis for this
+    /matches
+    /match/:id
+    /match/:id/score
+    /match/:id/commentary
+
+
+what are the non-functional that we want to satisfy
+- low latency -> upto 100ms latency
+- Correct order 
+- low load - Single Server with single process running
+- persistant storage -> one update every 10 seconds for 1 match
+- Read Concurrancy
+- Write Concurrancy (mostly easily handled in single process) (In case of multi-process we can decide on the critical code section and gaurd it)
+
+
+Caching -> LRU (as this is single server + single process)
+Cache Expiry
+Cache Refresh
+Cache Fallback
+
+
+Database -> Heavy Write and Update Operation. QPS -> Let's say there is only single match with one update every 10 seconds -> any database can support this
+
+
+
+
+High Level ->
+
+
+
+
+
+aggregator.py
+
+
+
+def update_snapshot(data: Snapshot):
+    sequence = data.sequence
+    version = data.version
+    commentary = data.commentary
+    overs = data.overs
+    score = data.score
+    match_id = data.match_id
+    client_id = data.client_id
+
+    # take lock on match_id::client_id
+    if client_id, match_id, sequence, version exists in db -> continue:
+        last_seq , last_version = get from database
+        if last_seq, last_version are null:
+            do insert # how to handle the last entry?
+        else:
+            if the last_seq > seq or (last_seq == sequence and last_version >= version):
+                skip
+            else:
+                do update the existing entry in db
+                update in cache
+
+
+how can we keep the data in memory:
+1. ordered dict
+Partitioned by 100 events/sequence numbers
+
+
+snapshots: 
+{
+    match_id::provider : {
+        <sequence> : {
+            'revision'
+            "status": "live",
+            "innings": 1,
+            "runs": 98,
+            "wickets": 2,
+            "overs": "12.4"
+        }
+    }
+}
+
+# order of sequence
+just mantain a set
+
+
+how many comments will you need ? full match history I will say. 
+
+
+Two ways: 1. maintain sorted ds like set or binary tree?
+
+I can do two things
+1. I can make the update operation O(1) or log(n)
+
+
+1. Order of Sequences and Sequence Details -> I can maintain that in memory but how on db?
+JSON update?
+
+
+
+# requirements:
+1. ordered data structure -> ordered dictionary -> order by insertion not sorted by key
+2. O(1) access for update
+3. O(1) insert in sorted order
+
+
+boll_id_to_seq_id_map : {
+    <ball id> : <seq id>
+}
+
+
+commentary: {
+    <match_id>::<provider> : {
+
+    }
+}
+
+
+
+now the next question is how to make it persistant??
+
+
+
+pull from the db? which ones to pull?
+
+
+there is a list of match ids to refresh => from where will you get the match ids? from config??
+how to update the config automatically? maybe from the list?
+How to maintain the LRU -> LFU?
+
+
+where to store the data ? in the json?
+how to update?
+
+immediatly call to update the lru or a seperate thread will keep updating?
+which db? mongo db?
+
+for example from 1 -> 100
+
+so the max balls that we will give is 100
+
+
+def pull_from_providers(providers):
+    for provider in providers:
+        x = provider.pull_data()
+    return [x]
+
+def ingest_webhook(data):
+    last_seq = {}
+    existing_sequences = {}  # (seq, version) -> data
+
+
+DB:
+    - Frequent Writes (needs fast writing)
+    - Out of Order Writes i.e. reading in sequence
+    Options:
+        - Postgres, indexed by (Match, Provider, Sequence)
+        - Internal Implementation Details supporting our usecase - B-Trees for faster Write best fit for Frequent Writes
+
+
+        Scalling:
+            Partitioning by Match Date
+
+        ScyllaDB / Cassandra
+        - Even faster but requires multi cluster setup -> better when handling high load and need multiple db
+
+Scalling : 
+    1. DB scalling for distributed systems for high volume writes:
+        - ScyllaDB / Cassandra
+
+
+Thundering Herd ->  only one request in 10 seconds
+
+
+from polling and pulling push it directly to the db
+
+a background thread will keep refreshing the lru. 
+how will it refresh in case of the redis?
+a background thread will keep refreshing the redis every x seconds?
+what is the otherway? 
+a request comes in -> it check the lru , if found it returns else check the redis
+if found in redis -> return else
+get from the db and populate the redis.
+
+
+
+
+
+# delayed -> no issue
+# two columns -> snapshot and commentary only if the 
+# revision if last revision is less than the ON Duplicate skip update
+
+
+
+retries - 
+duplicate - 
+out-of-order - handled
+correction - handled
+
+
+every second a background thread will query the data and refresh the lru data
+on every webhook call the function will update the data in the db
+
+first build the client apis then the providers
+
+
+3 pg tables
+1. processed_deliveries: delivey_id, processed_at
+2. match_snapshots : match::provider_id, provider_id, sequence, revision, snapshot (json) -> composite key match::provider_id,sequence as primary key
+3. match_commentries : match::provider_id, provider_id, ball_id, revision, commentry (text) -> composite key match::provider_id,ball_id as primary key
+
+paritiion by - match_id 
+
+
+#####################
+service_apis.py
+#####################
+
+GET /matches
+def get_all_matches():
+    page = 1
+    page_size = 100
+    cache_key_data = {
+        'page':page,
+        'page_size':page_size
+    }
+    cache_key = 'match_list' + '::'+json.dumps(cache_key_data)
+    cache_data = get_from_cache(namespace = 'match_list', key=cache_key)
+    if cache_data:
+        return key
+    else:
+        # what strategy to use here?
+        enqueue(cache_refresh, data = {'type':'match_list', key = cache_key, request_data = cache_key_data})
+        time.sleep(5)
+        cache_data = get_from_cache(namespace = 'match_list', key=cache_key)
+        return {}
+
+GET /matches/:id
+def get_all_matches():
+    cache_key = 'match_list'+'::'+str(id)
+    cache_data = get_from_cache(namespace = 'match_snapshot', key=cache_key)
+    #serve from cache or enqueue refresh cache call
+
+GET /matches/:id/score
+GET /matches/:id/commentary
+
+
+
+###############
+#### aggregator.py
+################
+
+tables_schema: {
+    CREATE TABLE snapshot_events (
+        match_provider_key text NOT NULL,
+        sequence_id        bigint NOT NULL,
+        revision           int NOT NULL,
+        snapshot           jsonb NOT NULL,
+        updated_at         timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (match_provider_key, sequence_id)
+    );
+
+    COMMENT ON COLUMN snapshot_events.match_provider_key 
+    IS 'Composite key formatted as match_id::provider';
+
+    CREATE TABLE commentary_events (
+        match_provider_key text NOT NULL,
+        ball_id            text NOT NULL,
+        revision           int NOT NULL,
+        commentary         text NOT NULL,
+        updated_at         timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (match_provider_key, ball_id)
+    );
+
+    COMMENT ON COLUMN commentary_events.match_provider_key 
+    IS 'Composite key formatted as match_id::provider';
+}
+
+SNAPSHOT_UPDATE_SQL = '''
+    WITH claimed_deliveries AS (
+        INSERT INTO processed_deliveries (delivery_id)
+        SELECT UNNEST($1::uuid[])
+        ON CONFLICT (delivery_id) DO NOTHING
+        RETURNING delivery_id
+    ),
+    valid_events AS (
+        SELECT DISTINCT ON (e.match_provider_key, e.sequence_id)
+            e.match_provider_key,
+            e.sequence_id,
+            e.revision,
+            e.snapshot
+        FROM UNNEST(
+            $1::uuid[],     -- delivery_id
+            $2::text[],     -- match_provider_key (formatted as 'match_id::provider')
+            $3::bigint[],   -- sequence_id
+            $4::int[],      -- revision
+            $5::jsonb[]     -- snapshot
+        ) AS e(delivery_id, match_provider_key, sequence_id, revision, snapshot)
+        JOIN claimed_deliveries cd ON e.delivery_id = cd.delivery_id
+        ORDER BY e.match_provider_key, e.sequence_id, e.revision DESC
+    )
+    INSERT INTO snapshot_events (match_provider_key, sequence_id, revision, snapshot)
+    SELECT match_provider_key, sequence_id, revision, snapshot
+    FROM valid_events
+    ON CONFLICT (match_provider_key, sequence_id)
+    DO UPDATE SET
+        revision   = EXCLUDED.revision,
+        snapshot   = EXCLUDED.snapshot,
+        updated_at = NOW()
+    WHERE EXCLUDED.revision > snapshot_events.revision
+    RETURNING match_provider_key, sequence_id, revision, snapshot;
+'''
+
+COMMENTARY_UPDATE_SQL = '''
+    WITH claimed_deliveries AS (
+        INSERT INTO processed_deliveries (delivery_id)
+        SELECT UNNEST($1::uuid[])
+        ON CONFLICT (delivery_id) DO NOTHING
+        RETURNING delivery_id
+    ),
+    valid_events AS (
+        SELECT DISTINCT ON (e.match_provider_key, e.ball_id)
+            e.match_provider_key,
+            e.ball_id,
+            e.revision,
+            e.commentary
+        FROM UNNEST(
+            $1::uuid[],     -- delivery_id
+            $2::text[],     -- match_provider_key (formatted as 'match_id::provider')
+            $3::text[],     -- ball_id
+            $4::int[],      -- revision
+            $5::text[]      -- commentary
+        ) AS e(delivery_id, match_provider_key, ball_id, revision, commentary)
+        JOIN claimed_deliveries cd ON e.delivery_id = cd.delivery_id
+        ORDER BY e.match_provider_key, e.ball_id, e.revision DESC
+    )
+    INSERT INTO commentary_events (match_provider_key, ball_id, revision, commentary)
+    SELECT match_provider_key, ball_id, revision, commentary
+    FROM valid_events
+    ON CONFLICT (match_provider_key, ball_id)
+    DO UPDATE SET
+        revision   = EXCLUDED.revision,
+        commentary = EXCLUDED.commentary,
+        updated_at = NOW()
+    WHERE EXCLUDED.revision > commentary_events.revision
+    RETURNING match_provider_key, ball_id, revision, commentary;
+'''
+
+def update_in_db(provider_match_Id, provider, data):
+    delivery_id = data['delivery_id']
+    match_id = provider_match_id_to_client_match_id_map = {provider::provider_match_id : match_id}
+    provider = data['provider']
+    snapshot = data.get('snapshot')
+    commentry = data.get('commentary')
+
+    if snapshot:
+        sequence_id = snapshot['sequence_id']
+        revision = snapshot['revision']
+        db_s.execute(SNAPSHOT_UPDATE_SQL, (delivery_id, match_id::provider_id, sequence_id, revision, snapshot))
+        db_s.commit()
+    if commentary:
+        ball_id = commentary['ball_id']
+        revision = commentary['revision']
+        db_s.execute(COMMENTARY_UPDATE_SQL, (delivery_id, match_id::provider_id, ball_id, revision, commentary))
+        db_s.commit()
+
+def pull_from_provider(match_id, provider):
+    provider_match_id = get_provider_match_id(client_match_id, proivder)
+    snapshot_data = provider.get_snapshot(provider_match_id)
+    update_in_db(provider_match_id, provider, snapshot_data)
+    commentary_data = provider.get_commentary(provider_match_id)
+    update_in_db(provider_match_id, provider, commentary_data)
+
+def handle_webhook(provider, data):
+    provider_match_id = data.get('provider_match_id')
+    update_in_db(provider_match_id, provider, data)
+
+
+
+
+#############
+### cache_data.py
+#############
+
+cache_config = {
+    'matches_to_refresh':[
+        {
+            'type':'cricket'
+            'client_match_id':'match-a',
+            'provider_id':'provider-01'
+            'fallback_providers':['provider-02']
+        }
+        # add more matcha nd proivders to fetch from other providers
+    ]
+}
+
+def refresh_cache():
+    # refresh list of matches
+    snapshot_table_keys = []
+    for item in cache_config.get('matches_to_refresh', []):
+        client_match_id = item['client_match_id']
+        provider_id = item['provider_id']
+        match_provider_key = client_match_id+ '::' + provider_id
+        snapshot_table_keys.append(match_provider_key)
+    sql = ''' '''
+    data = dbs.execute(sql).fetchall()
+    update in lru
+
+    # refresh commentary
+    for item in cache_config.get('matches_to_refresh', []):
+        client_match_id = item['client_match_id']
+        provider_id = item['provider_id']
+        match_provider_key = client_match_id+ '::' + provider_id
+        commentry = dbs.execute(<commentry sql>).fetchall()
+        if not data:
+            for provider_id in fallback_providers:
+                match_provider_key = client_match_id+ '::' + provider_id
+                commentry = dbs.execute(<commentry sql>).fetchall()
+                if commentry:
+                    break
+        -> update in lru for match
+
+
+
+##########
+### app.py
+#########
+
+STOP_CACHE_REFRESH = False
+
+def start_background_cache_refresh():
+    While not STOP_CACHE_REFRESH:
+        cache_data.refresh_cache()
+        time.sleep(5)
+
+def stop_cache_refresh():
+    global STOP_CACHE_REFRESH
+    STOP_CACHE_REFRESH = True
+
+atexit.register(stop_cache_refresh)
+
+def init_app():
+    gevent.spawn(start_background_cache_refresh)
+    -- start serving the client apis
+
+
+
+
+
+
+
+
+######### Provider setup ############
+# push based
+
+subscriptions = {}
+
+def add_subscription(interval) -> str:
+    webhook_url = 'xxxxx'
+    return webhook_url
+
+def cancel_subscription(webhook_url)
+    return True
+
+
+def notify(data):
+    pass
+
+
+def record_data_to_db():
+    pass
+
+def record_data():
+    record_data_to_db()
+    notify()
+
+def _dummy_data_producer():
+    pass
+
+
+STOP_DATA_PRODUCTION = False
+
+########### Poll Based #############
+# poll data
+
+def record_data_to_db():
+    pass
+
+def record_data():
+    record_data_to_db()
+
+def _dummy_data_producer():
+    pass
+
+def get_match_score_snapshot(match_id)
+    pass
+
+def get_match_commentary(match_id)
+    pass
+
