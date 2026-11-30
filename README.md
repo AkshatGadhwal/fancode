@@ -290,6 +290,19 @@ docker compose run --rm provider-a --scenario duplicate
 | `correction` | Corrections to a ball and to a score |
 | `status` | Innings break, second innings and end of match |
 
+To send the events one at a time, add `--step`:
+
+```bash
+docker compose run --rm provider-a --scenario worked-example --step
+```
+
+- It shows the next event and waits.
+- Press Enter to send it, or `q` to quit.
+- While it waits, check the score from another terminal.
+- It works with every scenario.
+
+Please note:
+
 - If a scenario was already sent, all its events are treated as duplicates.
 - To start fresh, run `docker compose down -v` and start again.
 

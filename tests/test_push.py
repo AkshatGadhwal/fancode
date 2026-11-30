@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 
+from mocks import provider_a
 from mocks.provider_a import SCENARIOS, WORKED_EXAMPLE, ball, deliver, event, play, snapshot
 
 from tests.conftest import MATCH, Aggregator
@@ -303,3 +304,43 @@ async def test_match_list_has_a_summary_score(aggregator: Aggregator):
     assert match["score"] == {
         "innings": 1, "runs": 98, "wickets": 2, "overs": "12.4", "display": "98/2",
     }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("keys", "sent"),
+    [
+        (["", "", ""], ["d10", "d11", "d12"]),
+        (["", "q"], ["d10"]),
+        (["", EOFError()], ["d10"]),
+        (["", KeyboardInterrupt()], ["d10"]),
+    ],
+)
+def test_step_mode_sends_one_event_per_enter(monkeypatch, keys, sent):
+    seen, pressed = [], []
+
+    async def fake_deliver(client, url, body):
+        seen.append(body["deliveryId"])
+        return httpx.Response(200)
+
+    def press(prompt):
+        # Nothing may be sent before its key press.
+        assert len(seen) == len(pressed)
+        key = keys[len(pressed)]
+        pressed.append(key)
+        if isinstance(key, BaseException):
+            raise key
+        return key
+
+    monkeypatch.setattr(provider_a, "deliver", fake_deliver)
+    monkeypatch.setattr("builtins.input", press)
+    assert provider_a.step("http://x/", SCENARIOS["ordered"])
+    assert seen == sent
+
+
+def test_step_mode_reports_a_rejected_event(monkeypatch):
+    async def reject(client, url, body):
+        return httpx.Response(422)
+
+    monkeypatch.setattr(provider_a, "deliver", reject)
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    assert not provider_a.step("http://x/", SCENARIOS["ordered"])

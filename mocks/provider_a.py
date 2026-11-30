@@ -148,7 +148,7 @@ async def play(
     return accepted
 
 
-def _print(body: Event, response: httpx.Response) -> None:
+def _describe(body: Event) -> str:
     parts = []
     if "snapshot" in body:
         s = body["snapshot"]
@@ -156,19 +156,55 @@ def _print(body: Event, response: httpx.Response) -> None:
     if "commentary" in body:
         c = body["commentary"]
         parts.append(f"ball {c['ballId']} rev {c['revision']}")
-    print(f"{body['deliveryId']:>4}  {', '.join(parts):<48} -> {response.status_code} {response.text}", flush=True)  # fmt: skip
+    return f"{body['deliveryId']:>4}  {', '.join(parts):<48}"
 
 
-async def _main() -> int:
+def _print(body: Event, response: httpx.Response) -> None:
+    print(f"{_describe(body)} -> {response.status_code} {response.text}", flush=True)
+
+
+async def _deliver_once(url: str, body: Event) -> httpx.Response:
+    async with httpx.AsyncClient(timeout=10) as client:
+        return await deliver(client, url, body)
+
+
+def step(url: str, events: list[Event]) -> bool:
+    """Like play(), but wait for Enter before each event. Returns False if any was rejected."""
+    accepted = True
+    print("Enter sends the next event, q quits.")
+    for number, body in enumerate(events, 1):
+        print(f"\n[{number}/{len(events)}] next: {_describe(body).strip()}")
+        try:
+            if input("> ").strip().lower() == "q":
+                return accepted
+        except (EOFError, KeyboardInterrupt):  # Ctrl-D, Ctrl-C
+            print()
+            return accepted
+        response = asyncio.run(_deliver_once(url, body))
+        accepted = accepted and response.is_success
+        print(f"  -> {response.status_code} {response.text}", flush=True)
+    print("\nAll events sent.")
+    return accepted
+
+
+async def _play_all(url: str, events: list[Event], delay: float) -> bool:
+    async with httpx.AsyncClient(timeout=10) as client:
+        return await play(client, url, events, delay, _print)
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(description="Mock push provider")
     parser.add_argument("--url", required=True, help="webhook URL of the aggregator")
     parser.add_argument("--scenario", choices=SCENARIOS, default="default")
     parser.add_argument("--delay", type=float, default=0.5, help="seconds between events")
+    parser.add_argument("--step", action="store_true", help="wait for Enter before each event (ignores --delay)")  # fmt: skip
     args = parser.parse_args()
-    async with httpx.AsyncClient(timeout=10) as client:
-        accepted = await play(client, args.url, SCENARIOS[args.scenario], args.delay, _print)
+    events = SCENARIOS[args.scenario]
+    if args.step and not sys.stdin.isatty():
+        parser.error("--step needs an interactive terminal")
+    accepted = step(args.url, events) if args.step else asyncio.run(_play_all(args.url, events, args.delay))
     return 0 if accepted else 1
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(_main()))
+    sys.exit(_main())
