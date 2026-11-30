@@ -44,6 +44,15 @@ docker compose up -d --build --wait provider-b
 - Provider B plays a short scripted match, which changes every 5 seconds.
 - After the last change, it keeps returning the final result.
 
+⭐ To run it interactively, start it with automatic changes turned off, then move one step at a time:
+
+```bash
+MOCK_B_AUTO_ADVANCE_SECONDS=0 docker compose up -d --build --wait provider-b
+curl -s -X POST localhost:8091/control/advance
+```
+
+More details: [Provider B](#provider-b-poll)
+
 **3. Run Provider A**
 
 ```bash
@@ -52,6 +61,14 @@ docker compose run --rm provider-a
 
 - It sends a full scripted match to the aggregator.
 - It takes about 15 seconds and prints the response to each event.
+
+⭐ To run it interactively, add `--step`. Press Enter to send each event, or `q` to quit:
+
+```bash
+docker compose run --rm provider-a --step
+```
+
+More details: [Provider A](#provider-a-push)
 
 **Shortcut:** start the database, aggregator and Provider B together
 
@@ -71,6 +88,60 @@ Stop everything and delete the data:
 
 ```bash
 docker compose down -v
+```
+
+## Settings
+
+Settings are in the `.env` file. It is committed because it only holds local values.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PRIMARY_PROVIDER` | `provider-a` | Whose data the API shows |
+| `POLL_INTERVAL_SECONDS` | `2` | How often we poll Provider B |
+| `MOCK_B_AUTO_ADVANCE_SECONDS` | `5` | How often Provider B's match changes. `0` means only by hand |
+| `AGGREGATOR_PORT` | `8090` | Port of the aggregator on your machine |
+| `PROVIDER_B_PORT` | `8091` | Port of Provider B on your machine |
+| `DATABASE_URL` | Docker database | Where the data is stored |
+| `PROVIDER_B_URL` | Docker Provider B | Where we poll Provider B |
+
+To change a setting, edit `.env` and apply it:
+
+```bash
+docker compose up -d --wait
+```
+
+### Change the primary provider
+
+Both providers' data is always saved. The primary provider decides which one the API shows.
+
+The default is Provider A:
+
+```
+PRIMARY_PROVIDER=provider-a
+```
+
+To show Provider B, change it in `.env`:
+
+```
+PRIMARY_PROVIDER=provider-b
+```
+
+Then apply it:
+
+```bash
+docker compose up -d --wait aggregator
+```
+
+Or switch without editing `.env`:
+
+```bash
+PRIMARY_PROVIDER=provider-b docker compose up -d --wait aggregator
+```
+
+Go back to the value in `.env`:
+
+```bash
+docker compose up -d --wait aggregator
 ```
 
 ## Try the APIs
@@ -159,60 +230,6 @@ What the response means:
 | `200` | The event is saved, now or earlier | Nothing more |
 | `4xx` | The event is invalid, or the match is unknown | Fix it before sending again |
 | `5xx`, timeout or dropped connection | We cannot be sure it was saved | Send it again with the same `deliveryId` |
-
-## Settings
-
-Settings are in the `.env` file. It is committed because it only holds local values.
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `PRIMARY_PROVIDER` | `provider-a` | Whose data the API shows |
-| `POLL_INTERVAL_SECONDS` | `2` | How often we poll Provider B |
-| `MOCK_B_AUTO_ADVANCE_SECONDS` | `5` | How often Provider B's match changes. `0` means only by hand |
-| `AGGREGATOR_PORT` | `8090` | Port of the aggregator on your machine |
-| `PROVIDER_B_PORT` | `8091` | Port of Provider B on your machine |
-| `DATABASE_URL` | Docker database | Where the data is stored |
-| `PROVIDER_B_URL` | Docker Provider B | Where we poll Provider B |
-
-To change a setting, edit `.env` and apply it:
-
-```bash
-docker compose up -d --wait
-```
-
-### Change the primary provider
-
-Both providers' data is always saved. The primary provider decides which one the API shows.
-
-The default is Provider A:
-
-```
-PRIMARY_PROVIDER=provider-a
-```
-
-To show Provider B, change it in `.env`:
-
-```
-PRIMARY_PROVIDER=provider-b
-```
-
-Then apply it:
-
-```bash
-docker compose up -d --wait aggregator
-```
-
-Or switch without editing `.env`:
-
-```bash
-PRIMARY_PROVIDER=provider-b docker compose up -d --wait aggregator
-```
-
-Go back to the value in `.env`:
-
-```bash
-docker compose up -d --wait aggregator
-```
 
 ## Tests
 
