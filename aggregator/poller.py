@@ -48,5 +48,5 @@ async def run_poller(client: httpx.AsyncClient, store: DatabaseStore) -> None:
             for match_id in match_ids
             for resource in _PAYLOAD_NORMALIZERS
         ]
-        await asyncio.gather(*polls)     # multi-threaded as it is I/O bound
+        await asyncio.gather(*polls)     # concurrent, as it is I/O bound
         await asyncio.sleep(config.POLL_INTERVAL_SECONDS)
